@@ -50,9 +50,10 @@ DEFAULT_FOOTYSTATS_LEAGUES: tuple[tuple[str, str], ...] = (
 class FootyStatsMatchSource:
     """Read-only FootyStats match and odds source."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, timeout: int = 20) -> None:
         self.settings = settings
-        self.client = FootyStatsClient(settings)
+        self.timeout = timeout
+        self.client = FootyStatsClient(settings, timeout=timeout)
 
     def fetch_matches(
         self,

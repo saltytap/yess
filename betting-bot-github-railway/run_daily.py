@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import signal
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,17 @@ logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 LATEST_PICKS_PATH = DATA_DIR / "latest_picks.json"
+
+
+def timeout_handler(signum: int, frame: object) -> None:
+    logger.warning("Runtime limit (120s) exceeded, exiting cleanly")
+    empty_payload = {
+        "last_updated": datetime.now(UTC).isoformat(),
+        "picks": [],
+    }
+    LATEST_PICKS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LATEST_PICKS_PATH.write_text(json.dumps(empty_payload, indent=2), encoding="utf-8")
+    sys.exit(0)
 
 
 def _env_int(name: str, default: int) -> int:
@@ -77,19 +90,23 @@ def export_latest_picks(
 
 
 def run_daily(settings: Settings | None = None, output_path: Path = LATEST_PICKS_PATH) -> dict[str, Any]:
+    logger.info("Daily bot started")
     settings = settings or get_settings()
     if not settings.footystats_api_key:
         raise RuntimeError("FOOTYSTATS_API_KEY is required")
 
     window_hours = _env_int("BETTING_BOT_WINDOW_HOURS", 24)
-    max_leagues = _env_int("BETTING_BOT_MAX_LEAGUES", 50)
-    max_results = _env_int("BETTING_BOT_MAX_RESULTS", 30)
+    max_leagues = _env_int("BETTING_BOT_MAX_LEAGUES", 10)
+    max_results = _env_int("BETTING_BOT_MAX_RESULTS", 20)
 
-    source = FootyStatsMatchSource(settings)
+    logger.info("Fetching leagues and matches...")
+    source = FootyStatsMatchSource(settings, timeout=20)
     matches, source_summary = source.fetch_matches(window_hours=window_hours, max_leagues=max_leagues)
     if not matches:
-        raise RuntimeError("FootyStats returned no upcoming matches with usable odds")
+        logger.warning("FootyStats returned no upcoming matches with usable odds; writing empty picks")
+        return export_latest_picks([], output_path=output_path)
 
+    logger.info("Analyzing matches...")
     recommendations, summary = analyze_matches(
         matches=matches,
         markets=DEFAULT_MARKETS,
@@ -105,6 +122,7 @@ def run_daily(settings: Settings | None = None, output_path: Path = LATEST_PICKS
         max_window_hours=window_hours,
         include_secondary_window=False,
     )
+    logger.info("Exporting picks...")
     payload = export_latest_picks(recommendations, output_path=output_path)
     logger.info(
         "Daily run complete: picks=%s matches=%s recommendations=%s",
@@ -112,16 +130,25 @@ def run_daily(settings: Settings | None = None, output_path: Path = LATEST_PICKS
         source_summary.get("future_matches_in_window"),
         summary.get("recommendations_generated"),
     )
+    logger.info("Daily bot finished")
     return payload
 
 
 def main() -> int:
+    signal.signal(signal.SIGALRM, timeout_handler)
+    signal.alarm(120)
     try:
         payload = run_daily()
     except Exception:
-        logger.exception("Daily betting analysis failed")
-        return 1
-    logger.info("Wrote %s picks to %s", len(payload["picks"]), LATEST_PICKS_PATH)
+        logger.exception("Daily betting analysis failed; writing empty picks")
+        empty_payload = {
+            "last_updated": datetime.now(UTC).isoformat(),
+            "picks": [],
+        }
+        LATEST_PICKS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        LATEST_PICKS_PATH.write_text(json.dumps(empty_payload, indent=2), encoding="utf-8")
+        return 0
+    logger.info("Successfully wrote %s picks to %s", len(payload["picks"]), LATEST_PICKS_PATH)
     return 0
 
 

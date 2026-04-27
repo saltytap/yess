@@ -75,8 +75,9 @@ HIGH_VALUE_LEAGUE_ALIASES = {
 class FootyStatsClient:
     """Small cached client for the FootyStats / Football Data API."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, timeout: int | None = None) -> None:
         self.settings = settings
+        self.timeout = float(timeout) if timeout is not None else settings.stats_timeout_seconds
         self.base_url = settings.footystats_base_url.rstrip("/")
         self.cache_dir = _resolve_path(settings.footystats_cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -155,7 +156,7 @@ class FootyStatsClient:
         last_error: Exception | None = None
         for attempt in range(1, 4):
             try:
-                with httpx.Client(timeout=self.settings.stats_timeout_seconds) as client:
+                with httpx.Client(timeout=self.timeout) as client:
                     response = client.get(url, params=request_params)
                     response.raise_for_status()
                     payload = response.json()
