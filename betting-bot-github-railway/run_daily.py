@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from src.config import DATA_DIR, Settings, ensure_data_dirs, get_settings
 from src.data_models import Prediction
 from src.footystats_source import FootyStatsMatchSource
@@ -78,14 +80,37 @@ def export_latest_picks(
     output_path: Path = LATEST_PICKS_PATH,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    ensure_data_dirs()
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    """Generate picks payload and POST to API, or write local file as fallback."""
     picks = [pick for item in recommendations if (pick := clean_pick(item, now=now)) is not None]
     payload = {
         "last_updated": datetime.now(UTC).isoformat(),
         "picks": picks,
     }
-    output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    # POST to API instead of writing local file
+    api_url = os.getenv("PICKS_API_URL")
+    secret = os.getenv("PICKS_UPDATE_SECRET")
+
+    if api_url and secret:
+        try:
+            logger.info("Posting picks to API...")
+            with httpx.Client(timeout=20) as client:
+                response = client.post(
+                    api_url,
+                    json=payload,
+                    headers={"Authorization": f"Bearer {secret}"},
+                )
+                response.raise_for_status()
+                logger.info("Successfully posted picks to API")
+        except Exception as e:
+            logger.error(f"Failed to POST picks to API: {e}")
+            raise
+    else:
+        # Fallback: write local file if API not configured (for testing)
+        logger.warning("PICKS_API_URL or PICKS_UPDATE_SECRET not set; writing local file")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
     return payload
 
 
@@ -139,17 +164,11 @@ def main() -> int:
     signal.alarm(120)
     try:
         payload = run_daily()
-    except Exception:
-        logger.exception("Daily betting analysis failed; writing empty picks")
-        empty_payload = {
-            "last_updated": datetime.now(UTC).isoformat(),
-            "picks": [],
-        }
-        LATEST_PICKS_PATH.parent.mkdir(parents=True, exist_ok=True)
-        LATEST_PICKS_PATH.write_text(json.dumps(empty_payload, indent=2), encoding="utf-8")
+        logger.info("Successfully updated picks: %s picks", len(payload["picks"]))
         return 0
-    logger.info("Successfully wrote %s picks to %s", len(payload["picks"]), LATEST_PICKS_PATH)
-    return 0
+    except Exception:
+        logger.exception("Daily betting analysis failed")
+        return 1
 
 
 if __name__ == "__main__":
