@@ -80,7 +80,7 @@ def export_latest_picks(
     output_path: Path = LATEST_PICKS_PATH,
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Generate picks payload and POST to API, or write local file as fallback."""
+    """Generate picks payload and POST to API."""
     picks = [pick for item in recommendations if (pick := clean_pick(item, now=now)) is not None]
     payload = {
         "last_updated": datetime.now(UTC).isoformat(),
